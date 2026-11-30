@@ -24,8 +24,8 @@ works as before in the UI, gets what it needs and nothing it doesn't**, also via
 | File | Read when |
 |---|---|
 | `legacy-concept.md` | Step 2, before analysing the app (roles, profiles, security objects, groups, call chain) |
-| `engine-reference.md` | **Before planning** (required), and whenever a check behaves unexpectedly. Version-specific (TL 8.0.0-alpha11) |
-| `patterns.md` | Steps 5–6: master data, helper roles, privileged functions, referenced objects |
+| `engine-reference.md` | **Before planning** (required), and whenever a check behaves unexpectedly. Version-specific (TL 8.0.0-alpha11); **on alpha13 and later read the engine articles first** (`list_docs` / `read_doc`: `access-configuration`, `access-historic-spec`, …), this file supplements them |
+| `patterns.md` | Steps 5–6: master data, helper roles, privileged functions, referenced objects, working state vs. released state |
 | `pitfalls.md` | When something works as root but not as the test user; before reviews |
 | `templates/` | Step 0: copy into the project's docs folder (and the memory template into the project memory) |
 | `assets/` | Step 4: test accounts, setup task with role verification, REST security probe |
@@ -58,7 +58,8 @@ works as before in the UI, gets what it needs and nothing it doesn't**, also via
   reference them.
 - Commit after each step (ticket prefix); **push only when asked**.
 - The app: who starts/restarts it (often the developer, in the IDE); never start a second instance on
-  the same H2 DB; autoconf and layout changes need a restart, say so explicitly.
+  the same H2 DB; autoconf and layout changes need a restart, say so explicitly. Stop it regularly
+  (the admin stop URL or the IDE), a hard kill leaves locks in the database copy (`pitfalls.md`).
 - Principle (agree on it): **secure what is necessary, allow what is possible**: a superset of what a
   role needs is fine as long as there is no write gap and no access across tenant/supplier boundaries.
   Accepted supersets are documented.
@@ -72,7 +73,8 @@ Each step: what you do, what you ask, what is delivered, how it is checked. Don'
 
 ### Step 0: kick-off
 - Ask: ticket and branch, TL version, which roles exist and which matter, is an API/agent planned
-  (read only or write?), who tests (developer in the browser, you via the probe).
+  (read only or write?), who tests (developer in the browser, you via the probe), **are there frozen
+  states (releases, baselines, versions) that some roles may read but not the working state**.
 - Create the docs folder (e.g. `docs/object-security/`) from `templates/` (`README.md`, `plan.md`,
   `decisions.md`, `test-checklist.md`, `follow-up-topics.md`, `gaps-and-edge-cases.md`,
   `legacy-analysis.md`, `model-map.md`) and the project memory from the memory template.
@@ -125,8 +127,16 @@ Present each as a decision with a recommendation (`patterns.md`):
   maintains (tenant admin; global data only a system admin); system admin inside every tenant.
 - **Persons:** internal roles read contacts, externals only persons referenced from their objects.
 - **Technical types:** `without-security` / `internal` (marks propagate to subtypes!).
-- **Model metadata:** access parent `tl.model:TLModelPart` → root, if any script reads model
-  attributes (dynamic grid columns, merge dialogs).
+- **Model metadata:** if any script reads model attributes (dynamic grid columns, merge dialogs):
+  up to alpha13.826 an access parent `tl.model:TLModelPart` → root; **from 8.0.0-alpha13.832 (#30437)
+  the engine makes the model elements readable itself**: only mark the module
+  (`<module name="tl.model" internal="true"/>`) so that the coverage check is quiet, and drop the
+  access-parent workaround.
+- **Released vs. working state** (if step 0 found frozen states): decide first, in business terms,
+  who reads which released versions, from when on, and in which views (lists, selectors, detail views,
+  API). Then plan `patterns.md` §Working state vs. released state (TL 8.0.0-alpha13.832 or later).
+  The views are part of the decision: closing the working object breaks everything that reads
+  through it (`pitfalls.md`).
 - **Operations that must see more than the user:** inventory (duplicate checks, e-mail matching,
   imports, object initializers) → privileged functions; role lists from **all** legacy profiles that
   have the command on the view.
@@ -155,6 +165,9 @@ roles → cleanup.
 - API leak round for every role with the probe: `all(T)` per role carrier and master data type,
   attribute access, writes (`canWrite`), the known `changeLog()` leak.
 - Legacy regressions: views with `securityObject="model"` on composition-part rows, grids, dialogs.
+- Consumers of objects that were closed for a role (released-state pattern): lists, selectors, jump
+  commands, deep links, API listings, derived attributes: walk them as that role, each with a
+  control run as an administrator.
 
 ### Step 8: wrap-up
 - `gaps-and-edge-cases.md`: Part A (engine gaps that apply, from `engine-reference.md` §3) and

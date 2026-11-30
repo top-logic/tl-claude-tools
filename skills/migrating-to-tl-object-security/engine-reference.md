@@ -1,5 +1,11 @@
 # Engine reference: legacy and object-based security (TopLogic 8.0.0-alpha11)
 
+> **On TL 8.0.0-alpha13 and later read the engine articles first.** They ship in the engine JARs
+> (`META-INF/tl-docs/`) and are reachable with the tl-mcp tools `list_docs` / `read_doc`:
+> `access-configuration`, `access-discover-spec`, `access-historic-spec`, `access-layouts`,
+> `access-privileged-scripts`, `access-checks`. This file stays as a supplement: items marked
+> "alpha11" may be outdated, check them against the article of your version.
+
 Verified by code analysis and tests in a real migration, 2026-10-21 to 2026-10-29. Read engine
 classes with the **tl-mcp** tools (`show_source`, `callers_of`, `references_to`, `query_types`).
 **Primary docs:** inside `tl-core.jar` under `META-INF/tl-docs/`: `access-configuration.md`,
@@ -175,15 +181,38 @@ root" claims: make sure the comparison really ran as root.
 - Evaluated per object per decision; cached only per interaction and revision. Costly for list
   filtering if the script navigates far (recursion, inverse lookups).
 
-### Historic objects (derived from code, not documented; verify by test)
+### Historic objects, up to TL 8.0.0-alpha11 (derived from code)
 - The role lookup ID is `BoundWrapper#getID` = `KBUtils.getWrappedObjectName`, which is
   revision-independent. So historic versions use the **current** roles of the same identity.
 - Access and role parents are resolved on the historic object (historic references → historic
   parents → their current roles).
 - An object deleted in the current revision has no stored roles: its historic versions become
   invisible to non-admins unless an access or role parent still leads to a live carrier.
-- Unclear: how role-rule materialization treats inverse navigation over historic references.
-  Check this whenever snapshots, baselines or releases reference historic objects.
+
+### Historic security, from TL 8.0.0-alpha13.832 (Trac #30432; article `access-historic-spec`)
+Details and the numbered rules (H1 ff.) are in the article; what matters when planning:
+- **`history` on role rules and role parent rules:** `current` (default of a role rule: the roles of
+  the object hold for each of its versions), `historic` (default of a role parent rule: path as of
+  the revision of the version) and `anchored` (no role on the current object; on a version only
+  if an *anchor* covers it; attribute `anchors` names the anchor references).
+- **Anchor:** a current object that points to a version through a reference with
+  `history-type="historic"` (e.g. a release object pointing to a document in the revision of the
+  release). Every value pins the revision of the commit when a *current* object is assigned.
+  An anchor *covers* the version and, in the same revision, its composition parts (transitively).
+  Objects reached over normal references are **not** covered.
+- **Anchor step:** a step `inverse="true"` over a historic reference leads from a version to the
+  anchors (current objects pointing to exactly this version); from a current object it leads
+  nowhere. Inheritance rules with an anchor step pass roles held on the anchor into the version.
+- **Gate (`anchored`):** the role is given only to groups that may read the anchor reference on
+  the anchor and are on the rule's path.
+- **Operations:** only `read` operations are decided on the version; `write`/`delete` are decided
+  on the current object, so a role that only a version holds never admits a modification.
+- **Storage:** store anchor references in a link table (default of a reference without its own
+  column; it has the index for the backward search). A reference in a column of its own has no
+  index; flex attributes cannot be searched backwards at all (coverage check warns).
+- **Rules of the current state do not see roles that only a version holds** (an inheritance rule
+  without anchor step reads the roles of the current object): give such roles (e.g. derived
+  selection or navigation roles) in the anchored rule as well.
 
 ### Access parents
 - Inside `<class>`: `<access-parent>` containing `<container [reference=]/>`,
@@ -350,8 +379,8 @@ Find full names with `query_types(pattern=…)`, read with `show_source(fqn, mem
 
 | Gap | Effect | Handling |
 |---|---|---|
-| Roles are revision-independent | releasing one revision (role on a tag with a historic reference) also exposes the current working state and all other revisions via API | document; engine proposal: revision-bound roles |
-| Referenced objects outside compositions | need a broad grant or a helper role along the reference; the helper role follows the *current* state, so historic views lose/gain values | document; engine proposal: access parent "any of these referers" |
+| Roles are revision-independent (alpha11 and before; **solved from 8.0.0-alpha13.832** by historic security) | releasing one revision (role on a tag with a historic reference) also exposes the current working state and all other revisions via API | on alpha13.832 and later: `patterns.md` §Working state vs. released state; before: document |
+| Referenced objects outside compositions | need a broad grant or a helper role along the reference; the helper role follows the *current* state, so historic views lose/gain values | document; from alpha13: `<access-parent><any-of><container/><referer reference="T#r" operations="Read"/></any-of></access-parent>` (article `access-configuration`, "Several access parents") |
 | Own role rule disables the composition default | adding a role to a part loses the container's roles | re-add the container as role parent and replicate grants |
 | Role parent passes on *all* roles | root as role parent opens every role on the root, incl. write roles of all tenants | inherit only the needed role from the root singleton |
 | Unsecured computations | derived attributes, labels, transient helper objects (`changeLog()` leak) carry data of unreadable objects | review derived attributes/labels of types readable by externals |
