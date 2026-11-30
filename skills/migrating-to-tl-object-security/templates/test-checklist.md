@@ -27,6 +27,16 @@ Status: ⬜ open · ✅ passed · ❌ failed (with note) · ➖ obsolete
 | T1-01 | <view/command> works as <T_ACCOUNT> (<what to check>) | D1 | ⬜ | |
 | T1-02 | **API leak check** as <T_ACCOUNT>: `all(<Type>)` returns only permitted objects; attributes of <Type> not readable/writable beyond the role | goal | ⬜ | |
 
+## Phase <n>: released states (only with frozen states, TL 8.0.0-alpha13.832 or later)
+
+| ID | Test point | Origin | Status | Result / note |
+|---|---|---|---|---|
+| T<n>-01 | Reader roles: **no** current working object, no attribute of the working state readable through the API; the released versions and their parts are readable | D<n> | ⬜ | |
+| T<n>-02 | Gate: the visibility flag off → the document disappears for the readers, on → it returns | D<n> | ⬜ | |
+| T<n>-03 | Author roles unchanged (working state readable and writable); the released state read only | D<n> | ⬜ | |
+| T<n>-04 | Views that use released states as the reader role (selector, detail views, jump commands, API listings), each with a control run as an administrator | D<n> | ⬜ | |
+| T<n>-05 | Migration of the anchors on a database copy with existing releases (rows per release, readable as the reader role) | D<n> | ⬜ | |
+
 ## Phase n: …
 
 ## Legacy / frontend regressions

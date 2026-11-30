@@ -167,6 +167,57 @@ filtered for Discover. When users (typically externals) must see labels of share
   project therefore also covers its milestones. Don't give such parts their own role rule, or the
   delegation stops.
 
+## Pattern: working state vs. released state (historic security)
+
+Needs TL 8.0.0-alpha13.832 or later (article `access-historic-spec`). Scenario used here: a document
+is edited in a *working state* (current); a *release* freezes a version for reviewers. Reviewers
+may read released versions, never the working state; authors read both. Before this engine
+feature the revision-independent roles made that impossible (see `engine-reference.md` §3).
+
+**First decide with the developer, in business terms:** which roles read which released versions
+(all, or only the latest?), from when on (a visibility flag on the document?), what they see of the
+working object itself (identification only?), and in which views they need the released state
+(lists, selectors, overview or detail views, API listings). The views are part of the requirement:
+if they read through the current object they break (`pitfalls.md`).
+
+Building blocks:
+- **Anchor reference** on the release type, e.g. `Release#snapshot: Document[*]` with
+  `history-type="historic"`, stored in a link table. The privileged "release" function assigns the
+  *current* documents in the same commit; the engine pins the revision. If more than the document
+  and its composition parts must be read in the released state (objects reached over normal
+  references, e.g. the lines of a document), give the release a second anchor reference to their
+  container, or pass the role with an anchor step (below).
+- **Gate role:** an inheritance rule on the document gives a role (e.g. `RELEASE_READER`) to the
+  groups that hold a source role on the owner, but only while the flag is set (`<script-step
+  expr="d -> $d.flag ? $d : null"/>` at the start of the path). The role is held on the *current*
+  document; give it `Read` on the document type for the identification attributes only.
+- **Roles into the version:** (a) an inheritance rule with an anchor step
+  (`Release#snapshot` backwards, then to the document of the release) gives the version a role
+  from the gate role; (b) `history="anchored" anchors="Release#snapshot"` gives the roles of the
+  owner (path as of the revision) to the groups the gate admits. Use (b) when views check the
+  ordinary roles of the object (profiles), (a) for roles that exist only for the released state.
+- **Close the working state for the readers:** they must not hold their ordinary roles on the
+  *current* document: split the rule that gave them (a `script-step` that excludes the documents
+  concerned), and give the attributes of the working state an attribute grant `Read` for the
+  authors and the version role only (an attribute grant replaces the class grant). Objects that
+  hang below the closed object and are needed as metadata (tags, labels): an `<access-parent>`
+  with `<any-of><container/><referer reference="Release#tags"/></any-of>` makes them readable
+  where the release that names them is readable.
+- **Selectors:** build lists of released states from the readable release objects, not from the
+  closed object; a privileged function that returns versions (`doc.inRevision(r)`) works, because
+  the versions are readable over the anchor (the result is filtered for Discover).
+- **Write is never granted by an anchor** (decided on the current object).
+- **Existing data:** a data migration creates the anchors for existing releases. The release
+  object was created in the commit of the release: its creation revision is the revision of the
+  released state. Write one link row per value into the link table of the historic reference (the
+  processors `SynthesizeLinksProcessor` and `MoveHistoricReferenceToColumn` of the engine are
+  templates; read the columns of the table and of the `dest` reference from the schema, don't
+  hard-code them) and test the migration on a database copy that has releases.
+- **Tests:** compare per role, as the probe: current objects readable (expected 0 for the readers),
+  attributes of the working state readable on the current and on the version, released versions
+  readable, the flag switched off (the document disappears), the author unchanged. Then the UI
+  flows that use released states.
+
 ## Questions to ask the developer early
 
 - What does "permitted" mean per type: Discover or Read? Especially persons and master data.
@@ -178,5 +229,8 @@ filtered for Discover. When users (typically externals) must see labels of share
 - Which roles are internal and which external?
 - What is the locking granularity for editing? (It often justifies coarser object permissions.)
 - Who maintains users, groups and role profiles: technical admins or a role like SYSADMIN?
+- Are there frozen states (releases, baselines, versions) that some roles may read but not the
+  working state? Then plan `Pattern: working state vs. released state` early; it changes the roles
+  of the working objects.
 - Do users need to see their own group memberships (profile page)? Then use an assignment rule
   `Group#members` → helper role with Discover only.
