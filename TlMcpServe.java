@@ -15,6 +15,8 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -222,6 +224,15 @@ public class TlMcpServe {
 	 */
 	static String withUserSettings(String pluginSettings) {
 		File user = new File(System.getProperty("user.home"), ".m2" + File.separator + "settings.xml");
+		// A -s in MAVEN_ARGS beats the -s of this launcher (Maven takes the first
+		// one), e.g. the copy of settings.xml that claude-box hands to Maven in
+		// its sandbox. That file takes the place of the user's settings here, and
+		// the variable is passed on without the -s, so the merged file counts.
+		List<String> otherArgs = new ArrayList<>();
+		String named = takeSettings(System.getenv("MAVEN_ARGS"), otherArgs);
+		if (named != null) {
+			user = new File(named);
+		}
 		if (!user.isFile()) {
 			return pluginSettings;
 		}
@@ -247,12 +258,54 @@ public class TlMcpServe {
 			TransformerFactory.newInstance().newTransformer()
 				.transform(new DOMSource(doc), new StreamResult(merged));
 			System.err.println("tl-mcp: using " + user + " plus the TopLogic Nexus profile");
+			if (named != null) {
+				mavenArgs = String.join(" ", otherArgs);
+			}
 			return merged.getAbsolutePath();
 		} catch (Exception ex) {
 			System.err.println("tl-mcp: warning: cannot read " + user + " (" + ex.getMessage()
 				+ "); using only the plugin's Maven settings");
 			return pluginSettings;
 		}
+	}
+
+	/** MAVEN_ARGS without its -s option, once the file it named is merged; else null (leave as is). */
+	private static String mavenArgs;
+
+	private static final Pattern ARGUMENT = Pattern.compile("(?:[^\\s\"]|\"[^\"]*\")+");
+
+	/**
+	 * Splits {@code -s <file>}, {@code --settings <file>} and
+	 * {@code --settings=<file>} out of the MAVEN_ARGS value.
+	 *
+	 * @param args
+	 *        The value of MAVEN_ARGS, may be {@code null}.
+	 * @param rest
+	 *        Receives all other arguments, quotes kept.
+	 * @return The settings file named first (as Maven would use it), or {@code null}.
+	 */
+	static String takeSettings(String args, List<String> rest) {
+		if (args == null) {
+			return null;
+		}
+		String settings = null;
+		Matcher matcher = ARGUMENT.matcher(args);
+		while (matcher.find()) {
+			String arg = matcher.group();
+			String value;
+			if (arg.equals("-s") || arg.equals("--settings")) {
+				value = matcher.find() ? matcher.group() : null;
+			} else if (arg.startsWith("--settings=")) {
+				value = arg.substring("--settings=".length());
+			} else {
+				rest.add(arg);
+				continue;
+			}
+			if (value != null && settings == null) {
+				settings = value.replace("\"", "");
+			}
+		}
+		return settings;
 	}
 
 	/** The direct child element of root with the given name, created if missing. */
@@ -347,6 +400,9 @@ public class TlMcpServe {
 		ProcessBuilder builder = new ProcessBuilder(cmd);
 		builder.environment().put("JAVA_HOME", System.getProperty("java.home"));
 		builder.environment().put("MAVEN_SKIP_RC", "1");
+		if (mavenArgs != null) {
+			builder.environment().put("MAVEN_ARGS", mavenArgs);
+		}
 		return builder;
 	}
 
