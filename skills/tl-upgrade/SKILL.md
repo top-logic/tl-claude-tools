@@ -1,6 +1,6 @@
 ---
 name: tl-upgrade
-description: Move a TopLogic application to a newer engine release (e.g. 8.0.0-alpha12 to alpha13) - find the target release, fetch the published migration guide of every release step, run its Detect searches against the application, apply what applies, write the application's own migrations for what the engine leaves behind (recovered tables in WEB-INF/autoconf/inapp-schema-N), replay the upgrade on a database of the old release, build, test, start and walk the views, and record the move. Use for "update TL", "Update von TopLogic", "move to alpha13", "upgrade the engine version", "bump tl.version".
+description: Move a TopLogic application to the newest engine release (e.g. 8.0.0-alpha13 to 8.0.0-rc1; alpha, beta, release candidate or final) - find the target release, fetch the published migration guide of every release step, run its Detect searches against the application, apply what applies, write the application's own migrations for what the engine leaves behind (recovered tables in WEB-INF/autoconf/inapp-schema-N), replay the upgrade on a database of the old release, build, test, start and walk the views, and record the move. Use for "update TL", "Update von TopLogic", "upgrade TL", "move to alpha13", "move to the release candidate", "upgrade the engine version", "bump tl.version".
 allowed-tools: Bash, Read, Edit, Write, Glob, Grep, AskUserQuestion, Agent
 ---
 
@@ -11,13 +11,17 @@ Every engine release publishes a **migration guide** beside its release notes. I
 ## 1. Versions
 
 1. **Current version**: the `<parent>` of `pom.xml` (`tl-parent-app` / `tl-parent-core`), the `tl.version` property, or the `tl-bom` import.
-2. **Target version**: the version the user names, else the newest release:
+2. **Target version**: the version the user names, else the **newest release of all** - "upgrade" means the latest version, whatever its stage (alpha, beta, release candidate or final). List the releases in version order:
    ```bash
    curl -s https://dev.top-logic.com/nexus/repository/toplogic/com/top-logic/tl-parent-app/maven-metadata.xml \
-     | grep -oE '<version>[0-9]+\.[0-9]+\.[0-9]+(-alpha[0-9]+)?</version>' | tail -3
+     | grep -oE '<version>[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+[0-9]+)?</version>' \
+     | sed -E 's/<[^>]+>//g; s/-/~/' | sort -V | sed 's/~/-/' | tail -8
    ```
-   Versions with a build suffix (`8.0.0-alpha13.829`) are nightly previews; they have no guide. Move to a preview only when the user asks for one (an engine fix that is in no release yet).
-3. **Release steps**: from the current to the target release, every release in between is one step (alpha11 -> alpha12 -> alpha13). Each step has its own guide, and the guides are applied in order.
+   The last line is the target. The list is sorted here because the metadata file is in deployment order, not in version order: a pre-release sorts before its final release (`8.0.0-alpha13` < `8.0.0-rc1` < `8.0.0`), and a patch of an older line may have been deployed last. Do not narrow the pattern to the stage the application is on - a filter for `-alphaN` hides the release candidate.
+   - **Only the project limits the target.** When the project itself pins a release line (its `CLAUDE.md` or README says so, a version range, a Renovate rule), the target is the newest release of that line, e.g. `grep '^7\.10\.'` on the list. A pre-release being "less stable" is no reason to stay behind when the project does not say so.
+   - Versions with a build suffix (`8.0.0-alpha13.829`) are nightly previews; they have no guide and the pattern above drops them. Move to a preview only when the user asks for one (an engine fix that is in no release yet).
+   - If the current version already is the last line, there is nothing to upgrade: tell the user, with the tail of the list.
+3. **Release steps**: from the current to the target release, every release in between in the sorted list is one step (alpha12 -> alpha13 -> rc1). Each step has its own guide, and the guides are applied in order.
 
 ## 2. Guides
 
