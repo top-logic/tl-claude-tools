@@ -51,6 +51,10 @@ Auto-update for third-party marketplaces is off by default — enable it via `/p
 
   **Source for external dependencies.** Alongside the server, the launcher runs `mvn dependency:sources` in the background (best-effort, output on stderr) so `show_source` can serve source for external dependencies and not just reactor modules. It runs concurrently rather than in front of the server because the reactor-wide pass alone takes most of the MCP client's 30 s connect window. Artifacts without published sources are skipped, and the server still starts offline.
 
+  **One server per project.** All sessions on a project share one server and one index instead of starting one each — also sessions in different claude-box instances. The launcher joins the server announced in `~/.cache/tl-mcp/<key>.properties` (key: hash of the project's pom and the server version) or, if there is none or its index is out of date, starts one under a lock on `<key>.lock`, so sessions starting together end up with one server; the server's output goes to `<key>.log`. The launcher then only relays between its stdio and the server. A started server outlives the session that started it and ends after 10 minutes without a session; in claude-box it ends with the instance that started it, and the other sessions then join or start another server, replay their handshake and resend unanswered requests, which costs a few seconds. Set `TL_MCP_SHARED=false` to give a session a server of its own. Needs `tl-mcp-server` 0.1.4 or later.
+
+  **Memory.** The launcher runs with a small heap and a single compiler thread (JVM options in `.mcp.json`, about 100 MB RSS per session). It adds `-XX:MaxHeapFreeRatio=20 -XX:MinHeapFreeRatio=10` to `MAVEN_OPTS` for the server, so the JVM returns the heap it grew to while indexing, and `-Xmx1g` for the source pre-fetch, each only if your `MAVEN_OPTS` do not set the option already.
+
   **Serving another project.** By default the server indexes the project of the session directory. Set `TL_MCP_PROJECT` to a directory (searched like the session directory) or a `pom.xml` to serve another one — e.g. when the session runs on a module that cannot be built on its own and the customer application it is developed against is the reactor to index. If that path has no pom, the server fails to start instead of serving the wrong project. The `tl-docs-index` hook follows the same variable.
 
   Outside a Maven project the server fails fast; disable it via `/mcp` if you don't need it.
@@ -98,7 +102,7 @@ mvn-settings.xml        # Maven settings declaring the TopLogic Nexus
 hooks/
 ├── hooks.json          # hook registration (SessionStart)
 └── tl-docs-index.sh    # announces the developer articles of the workspace
-TlMcpServe.java         # tl-mcp launcher: serve, pre-fetching dependency sources in the background
+TlMcpServe.java         # tl-mcp launcher: join or start the project's shared server, pre-fetch dependency sources
 skills/
 ├── tl-script/
 │   └── SKILL.md

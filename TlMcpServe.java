@@ -4,17 +4,33 @@
  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-BOS-TopLogic-1.0
  */
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.PrintStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Properties;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -55,7 +71,15 @@ import org.w3c.dom.NodeList;
  * </p>
  *
  * <p>
- * Shutdown: Maven runs as a child process (mvn/mvn.cmd, which starts the Maven
+ * Shared server (default): all sessions on a project - also from different
+ * claude-box instances - use one server and one index, see {@link SharedClient}.
+ * The launcher then only relays between its stdio and that server.
+ * TL_MCP_SHARED=false gives the session a server of its own, as described
+ * below.
+ * </p>
+ *
+ * <p>
+ * Shutdown of a server of its own: Maven runs as a child process (mvn/mvn.cmd, which starts the Maven
  * JVM as a grandchild), not in place of this launcher as with exec in a shell.
  * The server does not exit when its stdin closes, and on Windows the client
  * ends a stdio server with TerminateProcess, which runs no shutdown hook. So
@@ -81,12 +105,24 @@ import org.w3c.dom.NodeList;
 public class TlMcpServe {
 
 	/** Coordinate of the serve goal; override with TL_MCP_COORD when testing a build. */
-	private static final String DEFAULT_COORD = "com.top-logic:tl-mcp-server:0.1.3";
+	private static final String DEFAULT_COORD = "com.top-logic:tl-mcp-server:0.1.4";
 
 	private static final boolean WINDOWS = System.getProperty("os.name").startsWith("Windows");
 
 	/** tl-mcp-server is compiled for Java 17 (class file version 61). */
 	private static final int MIN_JAVA = 17;
+
+	/**
+	 * Lets the server JVM return the heap it grew to while indexing (tl-mcp-server calls
+	 * System.gc() once the index is built; G1 only shrinks the heap with these ratios).
+	 */
+	private static final String[] SERVER_JVM_OPTIONS = { "-XX:MaxHeapFreeRatio=20", "-XX:MinHeapFreeRatio=10" };
+
+	/** The source pre-fetch only resolves artifacts; without a limit its JVM may take a quarter of the RAM. */
+	private static final String[] PREFETCH_JVM_OPTIONS = { "-Xmx1g" };
+
+	/** Set to false, 0 or no to give each session its own server instead of the shared one. */
+	private static final String SHARED_ENV = "TL_MCP_SHARED";
 
 	/** Internal mode: {@code --watch <launcher-pid> <pid>...}, see {@link #watch(String[])}. */
 	private static final String WATCH = "--watch";
@@ -115,15 +151,21 @@ public class TlMcpServe {
 			extra.add(pom.getAbsolutePath());
 		}
 
+		warnIfMvnCmdPinsJavaHome();
+		if (sharedMode()) {
+			new SharedClient(settings, coord, extra, pom).run();
+			return;
+		}
+
 		Process prefetch = startPrefetch(settings, extra);
 
 		List<String> serve = mvn(settings);
 		serve.add(coord + ":serve");
 		serve.addAll(extra);
-		warnIfMvnCmdPinsJavaHome();
-		Process server = maven(serve)
-			.redirectError(ProcessBuilder.Redirect.INHERIT)
-			.start();
+		ProcessBuilder serverBuilder = maven(serve)
+			.redirectError(ProcessBuilder.Redirect.INHERIT);
+		addJvmOptions(serverBuilder, SERVER_JVM_OPTIONS);
+		Process server = serverBuilder.start();
 		// Only JSON-RPC messages go to the client; anything else Maven prints on
 		// stdout (its own errors, e.g. a JDK too old for the server, or a
 		// command echoed by a customized mvn.cmd) goes to stderr, where it shows
@@ -157,10 +199,11 @@ public class TlMcpServe {
 		cmd.add("dependency:sources");
 		cmd.addAll(extra);
 		try {
-			Process process = maven(cmd)
+			ProcessBuilder builder = maven(cmd)
 				.redirectInput(nullFile())
-				.redirectErrorStream(true)
-				.start();
+				.redirectErrorStream(true);
+			addJvmOptions(builder, PREFETCH_JVM_OPTIONS);
+			Process process = builder.start();
 			Thread pump = new Thread(() -> copy(process.getInputStream(), System.err), "prefetch-output");
 			pump.setDaemon(true);
 			pump.start();
@@ -524,6 +567,537 @@ public class TlMcpServe {
 		}
 		process.descendants().forEach(ProcessHandle::destroy);
 		process.destroy();
+	}
+
+
+	/** Whether sessions share one server per project (default), see {@link SharedClient}. */
+	private static boolean sharedMode() {
+		String value = System.getenv(SHARED_ENV);
+		return value == null
+			|| !(value.equalsIgnoreCase("false") || value.equals("0") || value.equalsIgnoreCase("no"));
+	}
+
+	/**
+	 * Appends JVM options to the MAVEN_OPTS of a Maven process, each only if the user's MAVEN_OPTS
+	 * do not set it already (an -Xmx of the user wins over the launcher's).
+	 */
+	static void addJvmOptions(ProcessBuilder builder, String... options) {
+		String current = builder.environment().get("MAVEN_OPTS");
+		builder.environment().put("MAVEN_OPTS", withJvmOptions(current, options));
+	}
+
+	static String withJvmOptions(String current, String... options) {
+		StringBuilder result = new StringBuilder(current == null ? "" : current.trim());
+		for (String option : options) {
+			int eq = option.indexOf('=');
+			String name = option.startsWith("-Xmx") ? "-Xmx" : eq > 0 ? option.substring(0, eq + 1) : option;
+			if (result.indexOf(name) >= 0) {
+				continue;
+			}
+			if (result.length() > 0) {
+				result.append(' ');
+			}
+			result.append(option);
+		}
+		return result.toString();
+	}
+
+	/**
+	 * The raw text of the given members at the top level of a JSON object - strings with their
+	 * quotes, numbers as written - for routing JSON-RPC messages by "id" and "method" without a
+	 * JSON library. Members of nested objects are skipped.
+	 */
+	static Map<String, String> topLevel(String json, String... keys) {
+		Map<String, String> result = new HashMap<>();
+		List<String> wanted = List.of(keys);
+		int depth = 0;
+		boolean expectKey = false;
+		String key = null;
+		int n = json.length();
+		for (int i = 0; i < n;) {
+			char c = json.charAt(i);
+			if (c == '"') {
+				int end = stringEnd(json, i);
+				if (depth == 1) {
+					String text = json.substring(i, end);
+					if (expectKey) {
+						key = text.substring(1, text.length() - 1);
+						expectKey = false;
+					} else if (key != null) {
+						if (wanted.contains(key)) {
+							result.put(key, text);
+						}
+						key = null;
+					}
+				}
+				i = end;
+				continue;
+			}
+			if (c == '{' || c == '[') {
+				depth++;
+				if (depth == 1) {
+					expectKey = c == '{';
+				} else if (depth == 2) {
+					key = null;
+				}
+			} else if (c == '}' || c == ']') {
+				depth--;
+			} else if (depth == 1) {
+				if (c == ',') {
+					expectKey = true;
+					key = null;
+				} else if (c != ':' && !Character.isWhitespace(c) && key != null) {
+					int end = i;
+					while (end < n && ",}] \t\r\n".indexOf(json.charAt(end)) < 0) {
+						end++;
+					}
+					if (wanted.contains(key)) {
+						result.put(key, json.substring(i, end));
+					}
+					key = null;
+					i = end;
+					continue;
+				}
+			}
+			i++;
+		}
+		return result;
+	}
+
+	/** Index after the closing quote of the JSON string starting at start. */
+	private static int stringEnd(String json, int start) {
+		for (int i = start + 1; i < json.length(); i++) {
+			char c = json.charAt(i);
+			if (c == '\\') {
+				i++;
+			} else if (c == '"') {
+				return i + 1;
+			}
+		}
+		return json.length();
+	}
+
+	/**
+	 * Client side of the shared mode of tl-mcp-server (0.1.4 and later): all sessions on a
+	 * project use one server, and with it one index, instead of starting one each.
+	 *
+	 * <p>
+	 * The server announces its loopback port and a token in a registry file; a client connects,
+	 * sends {@code TL-MCP <token>} and gets {@code OK} (the connection then carries the session's
+	 * newline-delimited JSON-RPC, exactly like stdio) or {@code STALE} (the classpath changed since
+	 * indexing; the server retires). This launcher relays between its stdio and that connection.
+	 * </p>
+	 *
+	 * <p>
+	 * The files live in {@code ~/.cache/tl-mcp/}, named by a hash of the project's pom and the
+	 * server coordinate, so a launcher never joins a server of another version: {@code <key>.properties}
+	 * (the registry, written by the server), {@code <key>.lock} and {@code <key>.log} (the server's
+	 * output). Not in the temp directory: claude-box gives every instance its own /tmp, while
+	 * ~/.cache and the loopback network are shared, so instances of claude-box find each other's
+	 * server.
+	 * </p>
+	 *
+	 * <p>
+	 * Joining or starting a server happens under a lock on {@code <key>.lock}, so sessions starting
+	 * at the same time end up with one server. A started server is not tied to the session that
+	 * started it: it ends after its idle timeout. In claude-box it still ends with the instance
+	 * that started it (bwrap --die-with-parent), and its port is all another instance can check,
+	 * since every instance has its own PID namespace. So a broken connection is normal: the
+	 * launcher then joins or starts another server, replays the session's {@code initialize}
+	 * handshake (dropping the response, which the client already has) and resends the requests
+	 * still unanswered - every tl-mcp tool only reads.
+	 * </p>
+	 */
+	static final class SharedClient {
+
+		private static final String HELLO = "TL-MCP";
+
+		private static final int CONNECT_TIMEOUT_MS = 2_000;
+
+		private static final int HANDSHAKE_TIMEOUT_MS = 10_000;
+
+		/** A first start resolves the reactor and may download the server and dependencies. */
+		private static final long START_TIMEOUT_MS = 15 * 60_000L;
+
+		/** More reconnects than this within RECONNECT_WINDOW_MS end the session. */
+		private static final int MAX_RECONNECTS = 3;
+
+		private static final long RECONNECT_WINDOW_MS = 120_000L;
+
+		private static final long MAX_LOG_BYTES = 1L << 20;
+
+		private final String _settings;
+
+		private final String _coord;
+
+		private final List<String> _extra;
+
+		private final Path _registry;
+
+		private final Path _lock;
+
+		private final Path _log;
+
+		/** Guards the connection, the pending requests and the remembered handshake. */
+		private final Object _writeLock = new Object();
+
+		private Socket _socket;
+
+		private OutputStream _out;
+
+		private BufferedReader _in;
+
+		/** Requests of the client not answered yet, by raw JSON id, in the order sent. */
+		private final Map<String, String> _pending = new LinkedHashMap<>();
+
+		private String _initialize;
+
+		private String _initializeId;
+
+		private String _initialized;
+
+		/** Id of a replayed initialize, whose response the client must not see. */
+		private volatile String _swallowId;
+
+		private Process _prefetch;
+
+		private final List<Long> _reconnects = new ArrayList<>();
+
+		/** Set when the session ends; a closed connection is then no reason to reconnect. */
+		private volatile boolean _closing;
+
+		SharedClient(String settings, String coord, List<String> extra, File pom) {
+			_settings = settings;
+			_coord = coord;
+			_extra = extra;
+			File project = pom != null ? pom : new File("pom.xml").getAbsoluteFile();
+			String path;
+			try {
+				path = project.getCanonicalPath();
+			} catch (IOException ex) {
+				path = project.getAbsolutePath();
+			}
+			String key = sha256(path + "\n" + coord).substring(0, 16);
+			Path dir = Paths.get(System.getProperty("user.home"), ".cache", "tl-mcp");
+			_registry = dir.resolve(key + ".properties");
+			_lock = dir.resolve(key + ".lock");
+			_log = dir.resolve(key + ".log");
+		}
+
+		void run() throws IOException {
+			Files.createDirectories(_registry.getParent());
+			Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+				_closing = true;
+				synchronized (_writeLock) {
+					closeConnection();
+				}
+				destroyTree(_prefetch == null ? null : _prefetch.toHandle());
+			}));
+			synchronized (_writeLock) {
+				try {
+					connect();
+				} catch (IOException ex) {
+					fail(ex.getMessage());
+				}
+			}
+			Thread fromClient = new Thread(this::forwardClient, "client-to-server");
+			fromClient.setDaemon(true);
+			fromClient.start();
+			forwardServer();
+		}
+
+		/** Client to server; the end of stdin means the client is gone. */
+		private void forwardClient() {
+			try {
+				BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+				for (String line; (line = in.readLine()) != null;) {
+					if (line.isBlank()) {
+						continue;
+					}
+					Map<String, String> top = topLevel(line, "id", "method");
+					String id = top.get("id");
+					String method = top.get("method");
+					synchronized (_writeLock) {
+						if ("\"initialize\"".equals(method)) {
+							_initialize = line;
+							_initializeId = id;
+						} else if ("\"notifications/initialized\"".equals(method)) {
+							_initialized = line;
+						}
+						if (id != null && method != null) {
+							_pending.put(id, line);
+						}
+						// A failed write is noticed by the reader, which reconnects and resends.
+						send(line);
+					}
+				}
+			} catch (IOException ex) {
+				// Client gone.
+			}
+			_closing = true;
+			System.exit(0);
+		}
+
+		/** Server to client, reconnecting when the server goes away. */
+		private void forwardServer() {
+			while (true) {
+				BufferedReader in;
+				synchronized (_writeLock) {
+					in = _in;
+				}
+				try {
+					for (String line; (line = in.readLine()) != null;) {
+						toClient(line);
+					}
+				} catch (IOException ex) {
+					// Server gone.
+				}
+				if (_closing) {
+					return;
+				}
+				reconnect();
+			}
+		}
+
+		private void toClient(String line) {
+			Map<String, String> top = topLevel(line, "id", "method");
+			String id = top.get("id");
+			if (id != null && top.get("method") == null) {
+				synchronized (_writeLock) {
+					_pending.remove(id);
+				}
+				if (id.equals(_swallowId)) {
+					_swallowId = null;
+					return;
+				}
+			}
+			byte[] bytes = (line + "\n").getBytes(StandardCharsets.UTF_8);
+			System.out.write(bytes, 0, bytes.length);
+			System.out.flush();
+			if (System.out.checkError()) {
+				System.exit(0);
+			}
+		}
+
+		private void reconnect() {
+			long now = System.currentTimeMillis();
+			_reconnects.removeIf(t -> t < now - RECONNECT_WINDOW_MS);
+			_reconnects.add(now);
+			synchronized (_writeLock) {
+				closeConnection();
+				try {
+					if (_reconnects.size() > MAX_RECONNECTS) {
+						throw new IOException("the server went away " + _reconnects.size() + " times within "
+							+ RECONNECT_WINDOW_MS / 1000 + " s; see " + _log);
+					}
+					System.err.println("tl-mcp: connection to the shared server lost, reconnecting.");
+					connect();
+					if (_initialize != null && !_pending.containsKey(_initializeId)) {
+						_swallowId = _initializeId;
+						send(_initialize);
+						if (_initialized != null) {
+							send(_initialized);
+						}
+					}
+					for (String request : _pending.values()) {
+						send(request);
+					}
+				} catch (IOException ex) {
+					fail(ex.getMessage());
+				}
+			}
+		}
+
+		/** Answers the open requests with an error and ends the session. */
+		private void fail(String message) {
+			System.err.println("tl-mcp: " + message);
+			String text = ("tl-mcp: " + message).replace("\\", "\\\\").replace("\"", "\\\"")
+				.replace("\r", "").replace("\n", "\\n").replace("\t", " ");
+			for (String id : _pending.keySet()) {
+				if (!id.equals(_swallowId)) {
+					byte[] error = ("{\"jsonrpc\":\"2.0\",\"id\":" + id
+						+ ",\"error\":{\"code\":-32603,\"message\":\"" + text + "\"}}\n").getBytes(StandardCharsets.UTF_8);
+					System.out.write(error, 0, error.length);
+				}
+			}
+			System.out.flush();
+			System.exit(1);
+		}
+
+		/** Joins the announced server, or starts one and joins it. Caller holds _writeLock. */
+		private void connect() throws IOException {
+			try (FileChannel channel = FileChannel.open(_lock, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+					FileLock lock = channel.lock()) {
+				Properties announced = readRegistry();
+				if (announced != null && join(announced)) {
+					return;
+				}
+				String deadToken = announced == null ? null : announced.getProperty("token");
+				Process server = startServer();
+				long deadline = System.currentTimeMillis() + START_TIMEOUT_MS;
+				while (true) {
+					Properties next = readRegistry();
+					if (next != null && !Objects.equals(next.getProperty("token"), deadToken) && join(next)) {
+						return;
+					}
+					if (!server.isAlive()) {
+						throw new IOException("the server ended with exit code " + server.exitValue()
+							+ " before announcing itself; its output is in " + _log + tail());
+					}
+					if (System.currentTimeMillis() > deadline) {
+						throw new IOException("the server did not announce itself within "
+							+ START_TIMEOUT_MS / 60_000 + " minutes; see " + _log);
+					}
+					try {
+						Thread.sleep(250);
+					} catch (InterruptedException ex) {
+						throw new IOException("interrupted while waiting for the server");
+					}
+				}
+			}
+		}
+
+		/** Connects to an announced server; false if it is gone, stale or someone else. */
+		private boolean join(Properties announced) {
+			String token = announced.getProperty("token");
+			int port;
+			try {
+				port = Integer.parseInt(announced.getProperty("port", ""));
+			} catch (NumberFormatException ex) {
+				return false;
+			}
+			if (token == null || port <= 0) {
+				return false;
+			}
+			Socket socket = new Socket();
+			try {
+				socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), CONNECT_TIMEOUT_MS);
+				socket.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
+				OutputStream out = socket.getOutputStream();
+				out.write((HELLO + " " + token + "\n").getBytes(StandardCharsets.US_ASCII));
+				out.flush();
+				String reply = readAsciiLine(socket.getInputStream());
+				if (!"OK".equals(reply)) {
+					if ("STALE".equals(reply)) {
+						System.err.println("tl-mcp: the shared server's index is out of date, starting a new server.");
+					}
+					socket.close();
+					return false;
+				}
+				socket.setSoTimeout(0);
+				_socket = socket;
+				_out = out;
+				_in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+				System.err.println("tl-mcp: using the shared server on port " + port + " (" + _registry + ").");
+				return true;
+			} catch (IOException ex) {
+				try {
+					socket.close();
+				} catch (IOException ignored) {
+					// Closing anyway.
+				}
+				return false;
+			}
+		}
+
+		/**
+		 * Starts a server for the project. Not destroyed with this launcher: it serves other
+		 * sessions and ends by its idle timeout. On Linux in a session of its own (setsid), so a
+		 * client that ends the process group of its MCP servers does not take it along.
+		 */
+		private Process startServer() throws IOException {
+			if (Files.isRegularFile(_log) && Files.size(_log) > MAX_LOG_BYTES) {
+				Files.delete(_log);
+			}
+			List<String> cmd = new ArrayList<>();
+			if (!WINDOWS && new File("/usr/bin/setsid").canExecute()) {
+				cmd.add("/usr/bin/setsid");
+			}
+			cmd.addAll(mvn(_settings));
+			cmd.add(_coord + ":serve");
+			cmd.add("-Dtl-mcp.registry=" + _registry);
+			cmd.addAll(_extra);
+			ProcessBuilder builder = maven(cmd)
+				.redirectInput(nullFile())
+				.redirectErrorStream(true)
+				.redirectOutput(ProcessBuilder.Redirect.appendTo(_log.toFile()));
+			addJvmOptions(builder, SERVER_JVM_OPTIONS);
+			System.err.println("tl-mcp: starting a shared server, output in " + _log);
+			Process server = builder.start();
+			if (_prefetch == null) {
+				_prefetch = startPrefetch(_settings, _extra);
+			}
+			return server;
+		}
+
+		private Properties readRegistry() {
+			if (!Files.isRegularFile(_registry)) {
+				return null;
+			}
+			Properties props = new Properties();
+			try (InputStream in = Files.newInputStream(_registry)) {
+				props.load(in);
+				return props;
+			} catch (IOException ex) {
+				return null;
+			}
+		}
+
+		/** Caller holds _writeLock. */
+		private void send(String line) {
+			if (_out == null) {
+				return;
+			}
+			try {
+				_out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+				_out.flush();
+			} catch (IOException ex) {
+				// The reader notices the broken connection.
+			}
+		}
+
+		/** Caller holds _writeLock. */
+		private void closeConnection() {
+			if (_socket != null) {
+				try {
+					_socket.close();
+				} catch (IOException ex) {
+					// Closing anyway.
+				}
+			}
+			_socket = null;
+			_out = null;
+		}
+
+		private String tail() {
+			try {
+				List<String> lines = Files.readAllLines(_log, StandardCharsets.UTF_8);
+				return ":\n" + String.join("\n", lines.subList(Math.max(0, lines.size() - 20), lines.size()));
+			} catch (IOException | RuntimeException ex) {
+				return ".";
+			}
+		}
+
+		/** Reads one short ASCII line byte by byte, so nothing after it is consumed. */
+		private static String readAsciiLine(InputStream in) throws IOException {
+			ByteArrayOutputStream line = new ByteArrayOutputStream();
+			for (int b; (b = in.read()) >= 0 && b != '\n';) {
+				if (line.size() > 256) {
+					return null;
+				}
+				line.write(b);
+			}
+			return line.toString(StandardCharsets.US_ASCII).trim();
+		}
+
+		private static String sha256(String text) {
+			try {
+				return HexFormat.of().formatHex(
+					MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
+			} catch (Exception ex) {
+				return Integer.toHexString(text.hashCode());
+			}
+		}
 	}
 
 }

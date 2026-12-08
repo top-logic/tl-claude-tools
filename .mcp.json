@@ -2,6 +2,11 @@
   "tl-mcp": {
     "command": "java",
     "args": [
+      "-XX:+UseSerialGC",
+      "-XX:TieredStopAtLevel=1",
+      "-Xmx64m",
+      "-Xss512k",
+      "-XX:CICompilerCount=1",
       "${CLAUDE_PLUGIN_ROOT}/TlMcpServe.java",
       "${CLAUDE_PLUGIN_ROOT}/mvn-settings.xml"
     ]
