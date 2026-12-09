@@ -28,10 +28,10 @@ Every engine release publishes a **migration guide** beside its release notes. I
 For each step, fetch the guide (plain `curl`, no login):
 
 ```
-https://dev.top-logic.com/tl/content/releases/TL_<new>/migration-<old>-to-<new>.md
+<release page>migration-<old>-to-<new>.md
 ```
 
-e.g. `https://dev.top-logic.com/tl/content/releases/TL_8.0.0-alpha13/migration-8.0.0-alpha12-to-8.0.0-alpha13.md`. Save it to the scratchpad and **read it completely** before changing anything. The release notes of the version are at `https://dev.top-logic.com/tl/content/releases/TL_<new>/`, a ticket of it at `…/TL_<new>/<ticket>/`. If a guide is missing (HTTP 404), STOP and tell the user; do not upgrade without it.
+The release page of a final release `X.Y.Z` is `https://dev.top-logic.com/tl/content/releases/TL_<new>/`, that of a pre-release `X.Y.Z-<qualifier>` (alpha, rc) lies below the page of its version: `https://dev.top-logic.com/tl/content/releases/preview-<X.Y.Z>/TL_<new>/`. E.g. `https://dev.top-logic.com/tl/content/releases/preview-8.0.0/TL_8.0.0-alpha13/migration-8.0.0-alpha12-to-8.0.0-alpha13.md`. Save it to the scratchpad and **read it completely** before changing anything. The release page holds the release notes of the version, a ticket of it is at `<release page><ticket>/`. If a guide is missing (HTTP 404), STOP and tell the user; do not upgrade without it.
 
 ## 3. Detect and apply
 
