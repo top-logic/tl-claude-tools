@@ -39,9 +39,11 @@ The argument is the test name or path. Examples:
 
 4. **Run the test** from the app module directory:
    ```bash
-   cd <app-module-path> && mvn test -DskipTests=false -Dtest=test.TestAll "-DTestAll.target=<absolute-path-to-script.xml>" -DTestAll.recursive=true 2>&1 | tail -80
+   cd <app-module-path> && mvn test -DskipTests=false -Dtest=test.TestAll "-DTestAll.target=<absolute-path-to-script.xml>" -DTestAll.recursive=true
    ```
    Use a timeout of 600000ms (10 minutes) since scripted tests boot a full application.
+
+   **Do not pipe the output through `tail`, `head` or `grep`.** The application prints thousands of shutdown log lines after the test; a truncated output keeps only that noise and loses the assertion messages and the script's `log` actions. Run `mvn` unfiltered and search the persisted output afterwards.
 
 5. **Report results**:
    - **Success**: `Tests run: N, Failures: 0, Errors: 0` + `BUILD SUCCESS`
@@ -51,6 +53,9 @@ The argument is the test name or path. Examples:
      - `AbstractMethodError` — binary incompatibility; full `mvn install -DskipTests=true` from root needed
 
 ## Notes
+
+- The test writes to the file system (database, temporary files, configuration); it fails with "Read-only file system" in a sandbox. Run it without sandbox restrictions.
+- A crashed earlier run can leave `src/test/webapp/WEB-INF/conf/metaConf.txt.orig` behind, which blocks the start. The next run removes it; run the test once more.
 
 - The test boots a full TopLogic application in-process — expect ~45-60s runtime.
 - Scripted tests use **German locale** labels by default (the recorder captures DE labels).
