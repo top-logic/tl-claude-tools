@@ -1,17 +1,14 @@
-# Engine reference: legacy and object-based security (TopLogic 8.0.0-alpha11)
+# Engine reference: legacy and object-based security
 
-> **On TL 8.0.0-alpha13 and later read the engine articles first.** They ship in the engine JARs
-> (`META-INF/tl-docs/`) and are reachable with the tl-mcp tools `list_docs` / `read_doc`:
-> `access-configuration`, `access-discover-spec`, `access-historic-spec`, `access-layouts`,
-> `access-privileged-scripts`, `access-checks`. This file stays as a supplement: items marked
-> "alpha11" may be outdated, check them against the article of your version.
-
-Verified by code analysis and tests in a real migration, 2026-10-21 to 2026-10-29. Read engine
-classes with the **tl-mcp** tools (`show_source`, `callers_of`, `references_to`, `query_types`).
-**Primary docs:** inside `tl-core.jar` under `META-INF/tl-docs/`: `access-configuration.md`,
-`access-discover-spec.md`, `access-privileged-scripts.md`, `upgrade-7.11-to-8.0.md` (§3.5 legacy
-layouts). **Version-dependent:** everything here refers to TL 8.0.0-alpha11. On another version,
-re-verify the items you rely on (class names, decision order, known issues in §3).
+Verified by code analysis and tests in a real migration on TopLogic 8.0.0-alpha11 (October 2026) and updated up
+to **8.0.0-alpha13.836** (December 2026); statements that changed between versions carry the version. Read engine
+classes with the **tl-mcp** tools (`show_source`, `callers_of`, `references_to`, `query_types`; if the sources JARs
+are missing, `javap` on the JARs in `target/<app>/WEB-INF/lib`).
+**Primary docs (authoritative for the engine on the classpath):** tl-mcp `list_docs` / `read_doc`:
+`access-configuration`, `access-historic-spec`, `access-discover-spec`, `access-privileged-scripts`,
+`access-checks`, `access-layouts`, `ai/security/*`, and the upgrade guide `upgrade-7.11-to-8.0` (§3.5 legacy
+layouts). Read the relevant article before relying on a detail below; this file keeps what the articles don't
+say or what a migration needs to know beyond them.
 
 The legacy concept as a whole (profiles, security objects, masters, groups, call chain) is explained
 in `legacy-concept.md`. This file adds the details that matter for object security.
@@ -48,8 +45,14 @@ All rule kinds are declared on the type that **receives** the role (`meta-elemen
   (`HasRoleGroupMapper` → `ElementAccessManager#getGroups` / storage). The **object check**
   (`hasRole`) does include role parents. So a role that is polluted through a root role parent
   is still a clean source for inheritance.
-- **Giving a composition part its own role rule disables the composition default.** Add an
-  explicit role parent (or access parent) back to the container.
+- **(Up to .835 only; since .836 no implicit default, see "Access parents".) Giving a composition part its own role rule disables the composition default.** Add an
+  explicit role parent (or access parent) back to the container. The composition default is an
+  **access parent** (whole decision with the container's grants), not a role parent. A role parent
+  back to the container adds roles to the part's own, but the part type's grants apply, so the
+  container's grants must be replicated. An explicit access parent instead **replaces** the part's
+  own roles (access parent is evaluated before `hasRole`), and it passes on **all** operations
+  (no per-operation restriction, Create/Delete → Write on the parent). Engine wishes filed as
+  ticket texts: `any-of` access parent with `<container/>` + `<referer/>`, and `operations="Read"`.
 - **`<singleton-rule target="SecurityStructure#ROOT" role=…><group-with-name name=…/>`**: a static
   group → role on a singleton.
 - `inherit="true"` applies the rule to subtypes of `meta-element` (type inheritance only).
@@ -117,6 +120,12 @@ are not materialized.
 4. **Access parent:** delegate to the parent object. Create and Delete become **Write** on the parent.
 5. Otherwise `AccessManager#hasRole(user, object, grantedRoles)`, i.e. legacy roles on the object
    plus its role parents. `user.isAdmin()` → true.
+   - **Admins in TL Script:** there is no `isAdmin()` script function, but `tl.accounts:Person#admin` is a model
+     attribute: `currentUser().get(`tl.accounts:Person#admin`) == true`. Business data filters that replace role
+     checks (e.g. "types the user is planner for") must exempt admins explicitly, otherwise root loses functions
+     that the engine bypass would have allowed. Typical trap: such filters navigate backwards from the user via his
+     assignments, and admins have none; the admin branch must navigate forwards from the container (all types / all
+     areas of the tenant). Wrap it in one project function (e.g. `xxxIsAdmin()`) and use it in all such filters.
 - Results are cached per interaction and **knowledge-base revision** (`AccessDecisionCache`, key =
   person, object id, operation). An uncommitted transaction creates no new revision, so a decision
   made before a change in the same interaction is reused after it.
@@ -162,7 +171,7 @@ the SecurityConfigurationService itself), e.g. `<script expr="p -> \`SecurityStr
 and put the grants on the root type. Verify role-parent rules empirically with
 `filterPermission(objects, role, "<account>")`.
 
-### Known engine issue (TL 8.0.0-alpha11): deleted objects
+### Known engine issue (TL 8.0.0-alpha11, fixed in a later alpha13 release): deleted objects
 `SecurityConfigurationService#decide` calls `isWithoutSecurity(instance)` → `tType()` **first**,
 without checking that the object still exists. When a secured script receives a deleted object as
 input (e.g. a transforming channel on a selection that still holds a just-deleted object, as
@@ -188,6 +197,14 @@ root" claims: make sure the comparison really ran as root.
   parents → their current roles).
 - An object deleted in the current revision has no stored roles: its historic versions become
   invisible to non-admins unless an access or role parent still leads to a live carrier.
+- `referers()` on a historic object searches **in that object's revision** (confirmed by the
+  TopLogic developer, 2026-11-18). So an access-parent script that navigates to the referers
+  sees what referenced the object *in that revision*. That keeps historic views consistent,
+  unlike role rules, which are materialized on the current state. The remaining limit is the
+  "exactly one result" rule of script access parents (several referers → denied).
+- Privileged scripts don't get around this: their result is filtered for Discover of the caller
+  (`access-privileged-scripts.md`, P3, verified in the alpha13.826 tl-docs). A historic object without a
+  current role on its identity is dropped from a privileged result as well (patterns.md, historic views).
 
 ### Historic security, from TL 8.0.0-alpha13.832 (Trac #30432; article `access-historic-spec`)
 Details and the numbered rules (H1 ff.) are in the article; what matters when planning:
@@ -216,9 +233,43 @@ Details and the numbered rules (H1 ff.) are in the article; what matters when pl
 
 ### Access parents
 - Inside `<class>`: `<access-parent>` containing `<container [reference=]/>`,
-  `<target reference=/>`, `<script expr=/>` or `<self/>`. Inherited by subtypes.
-- **Default:** a composition part whose type has no role rule, no role-parent rule and no mark
-  delegates to its **container** (`#getAccessParent`, `AccessManager#hasRoleSource`).
+  `<target reference=/>`, `<script expr=/>`, `<referer reference=/>` (objects referring to this one),
+  or `<any-of>` with several of them (since 8.0.0-alpha13.832, TopLogic #30432/#30433). Inherited by subtypes.
+  Full schema: engine article `access-configuration` §Access parent / §Several access parents.
+- **`operations`** on a building block restricts what it delegates (e.g. `operations="Read"`); the other operations
+  are decided by the type's own grants with the roles on the object itself. Per operation, delegation and own grants
+  exclude each other (an own grant for a delegated operation is a configuration error), unless `<self/>` is a
+  candidate (below).
+- **`discover="implied"`** (since 8.0.0-alpha13.835, TopLogic #30597; requires `operations` without `Discover`):
+  the candidate grants Discover only through the listed operations. Without it, Discover is delegated with any
+  delegated operation, and a Discover-only role on the container makes every child discoverable. Plain container
+  delegation without leaking labels: `<container operations="Read, Write, Create, Delete" discover="implied"/>`.
+- **`<self/>`** as candidate of `<any-of>` (8.0.0-alpha13.836): the type decides by its own grants and the roles on
+  the object **or** through its access parents ("own roles OR delegated"). No grant is ignored then, role rules of
+  the type take effect. Typical use: keep the owner's rights and additionally let readers of a related object read
+  (`<any-of><self/><target reference=… operations="Read"/></any-of>`). Without `<self/>`, delegation and own grants
+  exclude each other per operation. (On .832 `<self/>` was no candidate; check the article on your version.)
+- **Order in `<any-of>`:** candidates are asked in order, the first allowing one decides; on a denial all are asked.
+  Put the cheapest, most often allowing candidate first. Parent decisions are memoized per interaction.
+- **Role rules with `history`** (`current` / `historic` / `anchored`, plus `anchors`) and **anchor steps** (inverse
+  step over a historic reference, from a version to the current objects referring to exactly it): roles on released
+  states without roles on the working state. Engine articles `access-configuration` §Historic versions and
+  `access-historic-spec`. Roles on historic versions are computed at check time, not stored.
+- **Default up to 8.0.0-alpha13.835:** a composition part whose type has no role rule, no role-parent
+  rule and no mark delegates to its **container** (`AccessManager#hasRoleSource`).
+- **Since .836 (#30641): no default.** A type has an access parent only if `<security-config>`
+  configures one (own or inherited); a part without decides for itself ("no role source" naming the
+  holding compositions). Upgrade: before the update, the coverage view's access parent column shows
+  "Container (default)" for each affected type - or diff the startup coverage log (`SecurityCoverageCheck`,
+  INFO) before/after: every new "no access parent ... held by the compositions" type needs `<container/>`.
+- **Engine modules ship `<container/>` themselves since .836** (tl-bpe, tl-doc `tl.doc:Page`/`tl.doc:Root`,
+  tl-element `tl.folder:WebFolder`, tl-ai-views). An app `<access-parent>` on such a type is **merged** into
+  the engine's element (startup error "ContainerAccessParent$Config has no property 'expr'") - write
+  `<access-parent config:override="true">`. An engine entry on a subtype also stops it from inheriting
+  the app's entry on the generalization: configure the subtype, too.
+- **Delegating type with inherited grants** (`inherit="true"` from a mixin interface): reported as
+  "ignored grant" once the access parent is explicit; `<revoke operation="..."/>` on the type silences it
+  (grants of a module entry are not reported).
 
 ### Enforcement
 - **Secured TL Script:** `all`, navigation, referers, `container` and object resolution are
@@ -236,8 +287,10 @@ Details and the numbered rules (H1 ff.) are in the article; what matters when pl
   `TLReference#composite`, …) is a normal Read check on a persistent `BoundObject`. Nobody configures
   `tl.model` (neither framework nor app), so reflective scripts get **empty values for non-admins**:
   dynamic grid columns crash (`columnType` → NPE in `ColumnInfoFactory`), merge dialogs filter
-  wrongly. Fix once: access parent on `tl.model:TLModelPart` → security root (Read for the role
+  wrongly. Fix up to alpha13.826: access parent on `tl.model:TLModelPart` → security root (Read for the role
   every user holds there). Not `without-security` (would allow writing the model by script/API).
+  **From 8.0.0-alpha13.832 (#30437) the engine makes the model elements readable itself**; then only
+  `<module name="tl.model" internal="true"/>` (quiet coverage) and remove the workaround.
 - **Derived attributes vs. computed columns:** a `<storage-algorithm><query>` attribute
   (`AttributeByExpression`) runs **always unsecured** ("definer's rights", deliberately, for
   caching/determinism); only the Read grant on the attribute itself applies. The same expression as
@@ -297,6 +350,42 @@ Legacy layer (AccessManager config): a role parent, i.e. roles of the project co
 </security-parents>
 ```
 
+### Security storage: full rebuild and incremental update (performance)
+
+Verified on 8.0.0-alpha13.836 with a measurement probe on ~130k business objects (December 2026).
+- **Full rebuild** (startup with an empty storage, after changed role rules, `AccessManager.reload()`): every rule
+  is evaluated for all direct instances of its `meta-element`. Cost is dominated by **inverse steps** (one referers
+  query per object on the path); rules over mass data (journal entries, change logs, every contact) dominate.
+- **Incremental update** (`ElementSecurityUpdateManager#handleSecurityUpdate`, on commit): for a changed object the
+  engine navigates each affected rule **backwards** to the objects whose roles change. If a path can't be inverted,
+  the base objects are `all()` and the rule is **rebuilt completely**, inside the user's transaction, plus
+  transitively every inheritance rule whose `source-role` is the rule's role (`addDependentInvalidRules`). One
+  non-invertible rule at the start of a chain can thus rebuild dozens of rules on a single attribute change.
+- **Invertible path elements:** `<step attribute= inverse=>` on stored references; in script steps
+  (`PathByExpression`): attribute access (`get`), `referers`, `filter`, comparisons, `if`, `foreach`, union and
+  intersection. **Not invertible:** `container()`, a `<singleton>` step, computed attributes
+  (rejected anyway), arbitrary functions. Rewrite `container()` as `referers(<composition reference>)`.
+- A changed rule set triggers a full rebuild at the next startup by itself; no migration step is needed for it.
+- Role parents and access parents are evaluated at check time and cost nothing at write time; their cost is per
+  check (cached per interaction and revision).
+- Measuring (local deploy aspect only): a small Java script function around `AccessManager.reload()` (full
+  rebuild), timing each role provider as the rebuild does, and a simulation of the rules a given change invalidates;
+  exposed via a REST probe, run on a seeded production-size database. Record the results in `perf.md`.
+
+### AI agents: tool access layer (tl-ai-core, 8.0.0-alpha13.836)
+- `AiToolAccessService` decides **before** object security whether a person may use a tool (L1), reading roles on
+  the **security root** only; object security then decides per object (L2), results pass the read filter (L3).
+  A role must therefore be held twice: on the root (tier, for L1) and on the business objects (scope, for L2).
+- Groups: `model.read`, `data.read`, `data.write`, `script`, `workspace`, `egress`, `model.structure`,
+  `agent.authoring`, `agent.meta`; `interaction`/`introspection` are always granted. `<grant tools="factory.tool"/>`
+  grants single tools by exact name. A `<deny>` on a role wins over grants and baseline.
+- **No `<baseline>` element = `model.read` + `data.read` for every account**; `<baseline/>` = nothing.
+- Once `<tool-access>` names a role, `<background-allowlist>` is mandatory (boot error otherwise).
+- TL-Script tools (`ScriptToolFactory`) declare no group: denied until granted by name or classified in
+  `<tool-groups>`. Their object arguments are read-checked, their JSON result passes `ReadFilter`.
+- Denials are logged at WARN under `com.top_logic.ai.core.security.ToolAuthorization` (tool, group, user, roles, rule).
+- Pattern for scoped tools: `patterns.md` §Give an AI agent scoped tools. Engine articles `ai/security/*`.
+
 ### Test-user setup (proven pattern)
 - **Accounts:** a `*.objects.xml` in the **local deploy aspect** (`deploy/local/webapp/WEB-INF/data/`).
   `InitialDataSetupService` imports each file **once per file name** (DB property
@@ -344,7 +433,7 @@ Legacy layer (AccessManager config): a role parent, i.e. roles of the project co
   ```
 - Summary line: `<n> types analysed, <m> with findings.`
 - **Which types a role reaches:** combine the role-rule paths (the `meta-element`s, their
-  inheritance targets and role parents) with the composition default (parts delegate to their
+  inheritance targets and role parents) with the container access parents (parts delegate to their
   container). Dead-grant lines tell you directly where a role does *not* arrive.
 - UI: React Administration → Access control → Coverage. The `SecurityDefinitionEditor` writes the
   autoconf files.
@@ -359,7 +448,11 @@ Legacy layer (AccessManager config): a role parent, i.e. roles of the project co
   Useful functions in probe scripts: `all(T)`, `canRead/canWrite/canDelete(obj)`,
   `canReadAttribute/canWriteAttribute(obj, attr)`, `currentUser()`. New paths need an app restart.
 - **Passwords of test users** are stored by the DB authentication device in its own table, not in
-  the model: they can't be set by `*.objects.xml` or TL Script. Set them once in the admin UI.
+  the model: they can't be set by `*.objects.xml` or plain TL Script. Either set them once in the admin UI, or add
+  a local-only Java script function: `person.getAuthenticationDevice().setPassword(person, char[])` (TL 8;
+  `PasswordManager` is gone). It throws if the password validator rejects the password or it is in the history,
+  which silently aborts a whole ScriptTask: check first with `authentify(LoginCredentials.fromUserAndPassword(...))`
+  and catch.
 
 ### Engine class index (for verification after an upgrade)
 
@@ -375,17 +468,18 @@ Find full names with `query_types(pattern=…)`, read with `show_source(fqn, mem
 | Legacy roles | `AccessManager` (`#hasRole`, `#getAllowedBusinessObjects`, `#hasRoleSource`); `ElementAccessManager`; `StorageAccessManager` (`#getSecurityParentIDs`, `#getGroups`); `RoleRulesImporter`; `HasRoleGroupMapper`; `ContactGroupMapper`; `ElementSecurityUpdateManager#handleSecurityUpdate`; `RoleComputation` |
 | Legacy view checks | `AbstractCommandHandler#checkSecurity`; `BoundChecker` (`#allow`, `#allowCommandOnSecurityObject`); `BoundHelper` (`#getDefaultChecker`, `#visitAllSecurityParents`); `BoundLayout` (security master); `SecurityObjectProviderConfig`, `PathSecurityObjectProvider` (path elements incl. `Model`); `GridComponent#allowEdit`, `DefaultGridRowSecurityObjectProvider` |
 
-## 3. Known engine gaps (TL 8.0.0-alpha11) to report or to document as accepted
+## 3. Known engine gaps to report or to document as accepted
 
 | Gap | Effect | Handling |
 |---|---|---|
-| Roles are revision-independent (alpha11 and before; **solved from 8.0.0-alpha13.832** by historic security) | releasing one revision (role on a tag with a historic reference) also exposes the current working state and all other revisions via API | on alpha13.832 and later: `patterns.md` §Working state vs. released state; before: document |
-| Referenced objects outside compositions | need a broad grant or a helper role along the reference; the helper role follows the *current* state, so historic views lose/gain values | document; from alpha13: `<access-parent><any-of><container/><referer reference="T#r" operations="Read"/></any-of></access-parent>` (article `access-configuration`, "Several access parents") |
-| Own role rule disables the composition default | adding a role to a part loses the container's roles | re-add the container as role parent and replicate grants |
-| Role parent passes on *all* roles | root as role parent opens every role on the root, incl. write roles of all tenants | inherit only the needed role from the root singleton |
-| Unsecured computations | derived attributes, labels, transient helper objects (`changeLog()` leak) carry data of unreadable objects | review derived attributes/labels of types readable by externals |
-| Deleted objects in security checks | `DeletedObjectAccess` for non-admins after deletes (chart stays broken) | report; no app workaround |
-| `tl.model` not readable by default | reflective scripts break for non-admins | access parent to the root (see §Enforcement) |
+| Roles are revision-independent (role rules with default `history="current"`) | a role on an object holds for every version, so releasing one revision also exposes the working state via API | since 8.0.0-alpha13.832: historic security (§Historic security, `patterns.md` §Working state vs. released state); before: document |
+| Referenced objects outside compositions | need a broad grant or a helper role along the reference; the helper role follows the *current* state | since .832: `<access-parent><any-of><container/><referer reference="T#r" operations="Read"/></any-of></access-parent>` (article `access-configuration`, "Several access parents"); otherwise helper role (`patterns.md`) |
+| Composition parts without explicit access parent (since .836, #30641) | inaccessible for everyone but admins | `<access-parent><container/></access-parent>` per type; up to .835 an own role rule disabled the implicit default |
+| Role parent passes on *all* roles | root as role parent opens every role on the root, incl. write roles of all tenants | inherit only the needed role from the root singleton; keep business roles off the root |
+| Unsecured computations | derived attributes, labels, transient helper objects (`changeLog()` leak) carry data of unreadable objects | review derived attributes/labels of types readable by externals; re-check the `changeLog()` leak on your version |
+| Non-invertible role rule paths | complete rebuild of the rule and its dependent inheritance rules on each relevant commit | invertible paths (§Security storage) |
+| Deleted objects in security checks | `DeletedObjectAccess` for non-admins after deletes (alpha11) | fixed in alpha13 |
+| `tl.model` not readable by default (up to alpha13.826) | reflective scripts break for non-admins | access parent to the root; from .832 (#30437) readable by the engine, mark `tl.model` internal |
 
 Write these up per project (template `templates/gaps-and-edge-cases.md`), together with the
 project-specific accepted gaps, so the team can discuss them.

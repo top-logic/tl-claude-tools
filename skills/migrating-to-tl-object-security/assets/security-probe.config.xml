@@ -121,7 +121,7 @@
 							</operation>
 						</operations>
 					</PathItem>
-					<!-- Known engine leak (TL 8.0.0-alpha11): changeLog() without an object. Compare a restricted user with root. -->
+					<!-- Known engine leak (found on TL 8.0.0-alpha11; re-check on your version): changeLog() without an object. Compare a restricted user with root. -->
 					<PathItem path="/securityProbe/changeLog">
 						<operations>
 							<operation

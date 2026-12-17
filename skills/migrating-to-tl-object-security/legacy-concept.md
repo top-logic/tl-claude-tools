@@ -2,8 +2,10 @@
 
 Read this before analysing an application. It explains the mechanism that object security builds
 on: the legacy **roles on objects** stay the role source of the new layer, so you must understand
-where every role lands. Verified against TL 8.0.0-alpha11 by code analysis; re-check class names
-after an upgrade (tl-mcp tools: `show_source`, `callers_of`, `references_to`, `query_types`).
+where every role lands. Verified against TL 8.0.0-alpha11 by code analysis and still valid on 8.0.0-alpha13.836;
+re-check class names after an upgrade (tl-mcp tools: `show_source`, `callers_of`, `references_to`, `query_types`).
+The engine articles `access-layouts` (security object, security master, single-child rule) and
+`access-configuration` §Role sources describe the current engine behaviour.
 
 ## L0. The one-sentence version
 

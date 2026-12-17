@@ -14,6 +14,8 @@ in <APP>, while keeping every business role working in the frontend as before. S
 | `test-checklist.md` | Test points with fixed IDs and results |
 | `follow-up-topics.md` | Functional issues found along the way (F1, F2, …), outside the migration |
 | `gaps-and-edge-cases.md` | Accepted gaps and engine proposals, for the team discussion |
+| `roles.md` | Role documentation: how each role is obtained, where it lands, UI, object rights (kept up to date with every decision) |
+| `perf.md` | Security storage performance on production-size data (step 6b) |
 | `coverage-baseline.txt` | `SecurityCoverageCheck` findings before the migration |
 
 Local test setup (deploy aspect `local` only, never in production):
