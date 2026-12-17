@@ -30,7 +30,11 @@ running frontend already depends on it).
 | 4 | <external roles> | most critical for API exposure | |
 | 5 | <tenant admin> + master data maintenance | | |
 | 6 | <system admin, USER> | root-only roles | |
+| 5b | root strategy | business roles off the root, `*_ACCESS` gatekeepers, views check their business object | |
+| 6b | performance | full rebuild and incremental updates on production-size data (`perf.md`) | |
 | 7 | cleanup and safeguards | coverage clean, `test-security-coverage`, API leak tests | |
+| 7b | rollout | migration: backfill stored security attributes, delete removed roles, run on a baseline copy | |
+| 8 | wrap-up | `roles.md` reviewed, gaps paper, engine tickets, PR | |
 
 ## Per-phase procedure (repeat)
 
@@ -42,7 +46,8 @@ running frontend already depends on it).
 5. Decisions D# one at a time (in `decisions.md`), then implement, re-run coverage.
 6. Test points T<phase>-xx in `test-checklist.md`; test as the non-admin test user (browser) and via
    the REST probe (API view); record results.
-7. Commit per step.
+7. Update `roles.md` for every changed role.
+8. Commit per step.
 
 ## Status log
 
