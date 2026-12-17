@@ -289,8 +289,7 @@ Details and the numbered rules (H1 ff.) are in the article; what matters when pl
   dynamic grid columns crash (`columnType` → NPE in `ColumnInfoFactory`), merge dialogs filter
   wrongly. Fix up to alpha13.826: access parent on `tl.model:TLModelPart` → security root (Read for the role
   every user holds there). Not `without-security` (would allow writing the model by script/API).
-  **From 8.0.0-alpha13.832 (#30437) the engine makes the model elements readable itself**; then only
-  `<module name="tl.model" internal="true"/>` (quiet coverage) and remove the workaround.
+  **From 8.0.0-alpha13.832 (#30437) the engine lets every person discover and read model elements and their attribute values itself (`SecurityConfigurationService#isAllowed` → `isMetaDataAccess`); no definition for `tl.model` is needed (only if the coverage check still reports `tl.model` types, mark the module `internal`). Remove the access-parent workaround: it also delegated Write/Create/Delete on model elements to the root, i.e. whoever holds Write there (e.g. a system admin role) could change the model by script/API.**
 - **Derived attributes vs. computed columns:** a `<storage-algorithm><query>` attribute
   (`AttributeByExpression`) runs **always unsecured** ("definer's rights", deliberately, for
   caching/determinism); only the Read grant on the attribute itself applies. The same expression as
@@ -479,7 +478,7 @@ Find full names with `query_types(pattern=…)`, read with `show_source(fqn, mem
 | Unsecured computations | derived attributes, labels, transient helper objects (`changeLog()` leak) carry data of unreadable objects | review derived attributes/labels of types readable by externals; re-check the `changeLog()` leak on your version |
 | Non-invertible role rule paths | complete rebuild of the rule and its dependent inheritance rules on each relevant commit | invertible paths (§Security storage) |
 | Deleted objects in security checks | `DeletedObjectAccess` for non-admins after deletes (alpha11) | fixed in alpha13 |
-| `tl.model` not readable by default (up to alpha13.826) | reflective scripts break for non-admins | access parent to the root; from .832 (#30437) readable by the engine, mark `tl.model` internal |
+| `tl.model` not readable by default (up to alpha13.826) | reflective scripts break for non-admins | access parent to the root; from .832 (#30437) readable by the engine without definition, remove the workaround |
 
 Write these up per project (template `templates/gaps-and-edge-cases.md`), together with the
 project-specific accepted gaps, so the team can discuss them.

@@ -148,10 +148,7 @@ Present each as a decision with a recommendation (`patterns.md`):
 - **Persons:** internal roles read contacts, externals only persons referenced from their objects.
 - **Technical types:** `without-security` / `internal` (marks propagate to subtypes!).
 - **Model metadata:** if any script reads model attributes (dynamic grid columns, merge dialogs):
-  up to alpha13.826 an access parent `tl.model:TLModelPart` → root; **from 8.0.0-alpha13.832 (#30437)
-  the engine makes the model elements readable itself**: only mark the module
-  (`<module name="tl.model" internal="true"/>`) so that the coverage check is quiet, and drop the
-  access-parent workaround.
+  up to alpha13.826 an access parent `tl.model:TLModelPart` → root; **from 8.0.0-alpha13.832 (#30437) the engine lets every person discover and read model elements and their attribute values itself (`SecurityConfigurationService#isAllowed` → `isMetaDataAccess`); no definition for `tl.model` is needed (only if the coverage check still reports `tl.model` types, mark the module `internal`). Remove the access-parent workaround: it also delegated Write/Create/Delete on model elements to the root, i.e. whoever holds Write there (e.g. a system admin role) could change the model by script/API.**
 - **Released vs. working state** (if step 0 found frozen states): decide first, in business terms,
   who reads which released versions, from when on, and in which views (lists, selectors, detail views,
   API). Then plan `patterns.md` §Working state vs. released state (TL 8.0.0-alpha13.832 or later).
